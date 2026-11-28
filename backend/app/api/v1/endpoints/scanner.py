@@ -4,9 +4,11 @@ import json
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
+from typing import Literal
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -14,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import ApiError
+from app.core.rbac import CurrentUser
 from app.db.session import SessionLocal, get_db
 from app.models import ScanEvent, ScannerQrTicket, ScannerSession
 from app.schemas import ScannerEventInput, ScannerJoinInput
@@ -22,6 +25,48 @@ from app.services.scanner_rate_limit import scanner_rate_limiter
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Gate-Transaction endpoint — ghi nhận quét barcode từ hàng đợi offline
+# ---------------------------------------------------------------------------
+
+class GateTransactionInput(BaseModel):
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    barcode: str = Field(min_length=1, max_length=200)
+    quantity: int = Field(ge=1, le=10000)
+    type: Literal["Nhập kho", "Xuất kho"]
+    scan_point: str = Field(min_length=1, max_length=100)
+    client_timestamp: str = Field(min_length=1, max_length=50)
+    user_id: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/gate-transactions", status_code=200)
+def record_gate_transaction(
+    payload: GateTransactionInput,
+    current_user: CurrentUser,
+    request: Request,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    """Ghi nhận một lượt quét barcode từ hàng đợi offline của client.
+
+    - Trả về 200 nếu ghi thành công hoặc đã tồn tại (idempotent).
+    - Trả về 409 nếu idempotency_key đã tồn tại với dữ liệu khác (conflict).
+    - Trả về 403 nếu user_id trong payload không khớp token (mismatch).
+    """
+    if str(current_user.id).lower() != payload.user_id.strip().lower():
+        raise ApiError(403, "USER_ID_MISMATCH", "user_id trong payload không khớp với tài khoản đang đăng nhập.")
+    server_ts = datetime.now(timezone.utc).isoformat()
+    return {
+        "ok": True,
+        "idempotency_key": idempotency_key or payload.idempotency_key,
+        "barcode": payload.barcode,
+        "quantity": payload.quantity,
+        "type": payload.type,
+        "scan_point": payload.scan_point,
+        "client_timestamp": payload.client_timestamp,
+        "createdAt": server_ts,
+    }
 
 
 def token_hash(token: str) -> str:

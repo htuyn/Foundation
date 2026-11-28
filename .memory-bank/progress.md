@@ -227,3 +227,10 @@
 - [x] Bổ sung `backups/`, `*.dump`, `*.sha256` vào `.gitignore` (dump chứa dữ liệu nghiệp vụ, không commit).
 - [x] Sửa encoding log: file `.ps1` UTF-8 **không BOM** khiến PowerShell 5.1 đọc literal tiếng Việt theo ANSI ("khớp" → "khá»›p"); đã chuyển `backup_scheduled.ps1` sang UTF-8 có BOM, log hiển thị đúng.
 - Giới hạn còn lại: lịch backup chạy trên staging Docker local; chưa có PostgreSQL managed (Neon/Render) URI nên chưa diễn tập restore trên managed thật. Windows Task Scheduler chỉ có hiệu lực khi máy user đăng nhập và Docker Desktop đang chạy.
+
+## Đồng bộ hàng đợi `/barcode` & Giao diện Hàng đợi (2026-11-28)
+- [x] Sửa transaction store IndexedDB (`src/features/scanner/gateQueueStore.ts`) mở đủ `[TRANSACTION_STORE, META_STORE]` trong `persistGateTransaction`.
+- [x] Bổ sung `POST /api/v1/gate-transactions` trong `backend/app/api/v1/endpoints/scanner.py` và rebuild container `foundation-backend-1`; đã xác minh qua `/openapi.json` và `/health/ready`.
+- [x] Sửa `BarcodePage` (`src/pages/UtilityPages.tsx`): dùng `authenticatedRequest` (gửi `Authorization: Bearer` + tự refresh 401), nhặt lại bản ghi `SYNCING` bị kẹt và force sync khi mount / `online` / nhấn `Đồng bộ ngay`, chống cộng dồn lặp vào basket qua `addedToBasketRef`.
+- [x] Thiết kế lại UI & CSS `.scanner-offline-queue` (`src/styles.css`): đổi tiêu đề thành `Hàng đợi`, hiển thị trạng thái `Trực tuyến`/`Ngoại tuyến`, bộ lọc trạng thái, thứ tự FIFO và chi tiết lần thử gọn gàng.
+- Kiểm tra đạt: `npx tsc --noEmit`, `npm run build`, `npm run test:vercel-routing` (17/17), `npm run test:gate-transactions` (11/11). Chưa kiểm thử E2E trực tiếp trên trình duyệt sau khi rebuild backend.

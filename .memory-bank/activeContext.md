@@ -146,3 +146,10 @@ Sau thay đổi kiến trúc/tính năng/sửa lỗi, cập nhật tệp này c�
 ## Hiệu chỉnh EAN-13 sample barcodes trong scanner_sim (2026-11-17)
 - Cập nhật check-digit các mã mẫu trong `scripts/scanner_sim.mjs` thành EAN-13 hợp lệ chuẩn (ví dụ `8938514907572`, `8936036091069`,...) để script chạy giả lập không bị hàm `validEan13` bỏ qua (SKIP).
 - Kiểm tra toàn bộ 17 test suites (6 test SV2 CV01-CV03 + 11 test gate-transactions) đều PASS 100%.
+
+## Sửa đồng bộ hàng đợi offline `/barcode` và UI Hàng đợi (2026-11-28)
+- Khắc phục 3 nguyên nhân khiến hàng đợi trên `/barcode` không tự đồng bộ được sau khi có mạng trở lại:
+  1. `src/features/scanner/gateQueueStore.ts`: mở cùng lúc `[TRANSACTION_STORE, META_STORE]` trong `persistGateTransaction` để tránh `DOMException` khi đọc/ghi `queue-sequence`.
+  2. `backend/app/api/v1/endpoints/scanner.py` & Docker image: bổ sung `POST /api/v1/gate-transactions` (xác thực `CurrentUser`, kiểm tra khớp `user_id`, trả về `createdAt` server timestamp) và rebuild `foundation-backend-1` (`docker compose up -d --build backend`) vì container không bind-mount source backend.
+  3. `src/pages/UtilityPages.tsx`: dùng `authenticatedRequest('/gate-transactions', ...)` thay `fetch` thuần (bổ sung `Authorization: Bearer` + tự refresh token 401); nhặt lại các bản ghi bị kẹt `SYNCING` hoặc `RETRY_WAIT`/`PAUSED_AUTH` khi mount / sự kiện `online` / nhấn `Đồng bộ ngay`; chống cộng dồn lặp vào basket bằng `addedToBasketRef`; đồng thời thiết kế lại bố cục & CSS `.scanner-offline-queue` trong `src/styles.css` (tiêu đề `Hàng đợi`, badge `Trực tuyến`/`Ngoại tuyến`, bộ lọc `Tất cả`/`Chờ & lỗi`/`Đã đồng bộ`, thứ tự FIFO `#n`, badge cổng/loại/SL, ẩn thông báo lỗi cũ khi đang gửi hoặc đã đồng bộ).
+- Đã xác minh: `npx tsc --noEmit`, `npm run build`, `npm run test:vercel-routing` (17/17), `npm run test:gate-transactions` (11/11), `GET /health/ready` và `GET /openapi.json` xác nhận có `/api/v1/gate-transactions`. Chưa chạy E2E trên trình duyệt thật sau khi build lại backend; chưa commit/push.

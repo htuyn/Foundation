@@ -143,7 +143,9 @@ function sameScan(left: GateTransaction, right: GateTransaction) {
 export async function persistGateTransaction(record: GateTransaction) {
   await migrateLegacyQueue(record.userId)
   const database = await openDatabase()
-  const transaction = database.transaction(TRANSACTION_STORE, 'readwrite')
+  // Phải mở cả TRANSACTION_STORE lẫn META_STORE trong cùng một transaction
+  // vì cần đọc/ghi sequence counter ở META_STORE khi thêm bản ghi mới
+  const transaction = database.transaction([TRANSACTION_STORE, META_STORE], 'readwrite')
   const done = transactionDone(transaction)
   const store = transaction.objectStore(TRANSACTION_STORE)
   const meta = transaction.objectStore(META_STORE)

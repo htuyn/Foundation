@@ -81,6 +81,21 @@ def stable_id(kind: str, key: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"{SEED_KEY}:{kind}:{key}")
 
 
+def ean13(prefix12: str) -> str:
+    """Tính check digit EAN-13 và trả về mã 13 chữ số hoàn chỉnh."""
+    s = prefix12.zfill(12)
+    total = sum(int(s[i]) * (1 if i % 2 == 0 else 3) for i in range(12))
+    check = (10 - total % 10) % 10
+    return s + str(check)
+
+
+def demo_barcode(index: int) -> str:
+    """Sinh barcode EAN-13 hợp lệ cho sản phẩm demo (prefix 893 = Việt Nam).
+    893 5020 + 5 chữ số index = 12 chữ số → thêm check digit → 13 chữ số.
+    """
+    return ean13(f"8935020{index:05d}")
+
+
 def insert_missing(session: Session, model: type, rows: list[dict]) -> None:
     """Insert rows in bounded batches; conflicts are deliberately never updated."""
     if not rows:
@@ -147,7 +162,7 @@ def make_base_rows(now: datetime, rng: random.Random):
             {
                 "id": stable_id("product", f"{index:04d}"),
                 "sku": f"DEMO-SKU-{index:06d}",
-                "barcode": f"29{index:011d}",
+                "barcode": demo_barcode(index),
                 "name": f"DEMO | {noun} {variant} - {index:04d}",
                 "category_id": category_ids[category_index],
                 "unit": unit,
@@ -383,7 +398,7 @@ def create_seed_rows(now: datetime, rng: random.Random, base_rows: dict):
             {
                 "event_id": stable_id("scan-event", f"{index:04d}"),
                 "session_id": session_id,
-                "barcode": f"29{product_index:011d}",
+                "barcode": demo_barcode(product_index),
                 "format": "EAN_13",
                 "scanned_at": now - timedelta(days=(index * 17) % 180, minutes=index % 60),
                 "device_id": f"DEMO-SCANNER-{(index % 4) + 1:02d}",
