@@ -51,6 +51,8 @@ test('validation từ chối quantity, gate/type, user, barcode và timestamp sa
   assert.throws(() => validateNewGateTransaction(validInbound({ quantity: 1.5 })), /Số lượng/)
   assert.throws(() => validateNewGateTransaction(validInbound({ type: 'Xuất kho' })), /không khớp/)
   assert.throws(() => validateNewGateTransaction(validInbound({ userId: 'demo-admin' })), /user ID/)
+  // Hỗ trợ userId dạng UUID v5 từ dữ liệu seed (stable_id dùng uuid5)
+  assert.doesNotThrow(() => validateNewGateTransaction(validInbound({ userId: '29981161-8d43-5ddf-8ca8-021b2af4fa58' })))
   assert.throws(() => validateNewGateTransaction(validInbound({ barcode: ' '.repeat(2) })), /Barcode/)
   assert.throws(() => validateNewGateTransaction(validInbound({ barcode: 'x'.repeat(161) })), /Barcode/)
   assert.throws(() => validateNewGateTransaction(validInbound({ clientTimestamp: '2026-11-12T09:15:00' })), /timezone/)

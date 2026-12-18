@@ -12,6 +12,7 @@ interface WarehouseContextValue {
   loading: boolean
   loadError: string
   retryLoad: () => void
+  refreshData: () => Promise<void>
   lookupProduct: (code: string) => Promise<Product | null>
   lookupBarcode: (barcode: string) => Promise<Product | null>
   getNextSku: () => Promise<string>
@@ -102,6 +103,10 @@ export function WarehouseProvider({ children }: { children: ReactNode }) {
       loading,
       loadError,
       retryLoad: () => setLoadAttempt((attempt) => attempt + 1),
+      refreshData: async () => {
+        if (!apiEnabled) return
+        try { await reloadFromApi() } catch { /* Bỏ qua nếu đang mất mạng khi đồng bộ nền */ }
+      },
       lookupProduct: async (code) => {
         const normalized = code.trim()
         if (!normalized) return null

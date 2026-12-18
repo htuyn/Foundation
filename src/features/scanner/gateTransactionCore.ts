@@ -67,7 +67,7 @@ export function validateNewGateTransaction(input: NewGateTransaction) {
   if (!Number.isInteger(input.quantity) || input.quantity < 1) throw new Error('Số lượng phải là số nguyên lớn hơn 0.')
   if ((input.scanPoint === 'GATE_A') !== (input.type === 'Nhập kho')) throw new Error('Điểm quét không khớp loại phiếu.')
   if (!warehouseId) throw new Error('Hãy chọn kho trước khi quét.')
-  if (!UUID_V4_PATTERN.test(userId)) throw new Error('Không tìm thấy user ID hợp lệ đã xác thực.')
+  if (!UUID_PATTERN.test(userId)) throw new Error('Không tìm thấy user ID hợp lệ đã xác thực.')
   if (!Number.isFinite(Date.parse(clientTimestamp)) || !/(Z|[+-]\d{2}:\d{2})$/i.test(clientTimestamp)) {
     throw new Error('clientTimestamp phải là ISO 8601 có timezone.')
   }

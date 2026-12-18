@@ -20,6 +20,8 @@
  *   server_timestamp = PostgreSQL ghi khi SV3 xử lý → là chuẩn pháp lý
  */
 
+import type { GateTransaction } from './gateTransactionCore'
+
 export const QUEUE_VERSION = 'sv2-edge-queue-v1'
 export const DEAD_LETTER_KEY_SUFFIX = ':dead-letter'
 export const CAPACITY_WARNING_RATIO = 0.8   // Cảnh báo khi đạt 80%
@@ -259,35 +261,62 @@ export function resumeAfterAuth(userId: string): void {
 
 // ─── Dung lượng và cảnh báo ───────────────────────────────────────────────────
 
+/** Chuyển bản ghi GateTransaction (IndexedDB) sang dạng EdgeScanPacket để đo/xuất thống nhất */
+export function toEdgeScanPacket(record: GateTransaction): EdgeScanPacket {
+  return {
+    idempotency_key: record.idempotencyKey,
+    scan_event_id: record.scanEventId,
+    barcode: record.barcode,
+    quantity: record.quantity,
+    type: record.type === 'Xuất kho' ? 'OUT' : 'IN',
+    scan_point: record.scanPoint,
+    client_timestamp: record.clientTimestamp,
+    user_id: record.userId,
+    queued_at: record.queuedAt,
+    attempt_count: record.attemptCount,
+    status: record.status === 'AUTH_REQUIRED' ? 'PAUSED_AUTH' : record.status,
+    ...(record.error ? { last_error: record.error } : {}),
+    ...(record.retryAt ? { retry_at: record.retryAt } : {}),
+    ...(record.serverTimestamp ? { server_timestamp: record.serverTimestamp } : {}),
+    ...(record.documentId ? { document_id: record.documentId } : {}),
+  }
+}
+
 /**
- * Đo kích thước thực tế của một bản ghi JSON trong LocalStorage.
+ * Đo kích thước thực tế của một bản ghi JSON.
  * LocalStorage lưu UTF-16 → 2 bytes/ký tự.
  * 5 MB quota = 5_242_880 bytes → tối đa 5_242_880 / 2 = 2_621_440 ký tự.
  */
-export function measureRecordSizeBytes(record: EdgeScanPacket): number {
+export function measureRecordSizeBytes(record: EdgeScanPacket | GateTransaction): number {
   const json = JSON.stringify(record)
   return json.length * 2 // UTF-16
 }
 
 /**
  * Trả về bảng dung lượng thực tế.
- * Dùng để ghi vào báo cáo (MC03).
+ * Nếu truyền indexedDbRecords (dữ liệu thật trong IndexedDB), sẽ đo trực tiếp
+ * trên các bản ghi này thay vì LocalStorage trống.
  */
-export function computeCapacityTable(userId: string): CapacityTable {
-  const queue = loadQueue(userId)
-  const sampleRecord = queue[0]
+export function computeCapacityTable(
+  userId: string,
+  indexedDbRecords?: GateTransaction[],
+  quotaOverrideBytes?: number,
+): CapacityTable {
+  const records: Array<EdgeScanPacket | GateTransaction> = indexedDbRecords ?? loadQueue(userId)
+  const currentCount = records.length
+  const usedBytes = records.reduce((sum, r) => sum + measureRecordSizeBytes(r), 0)
 
-  // Đo kích thước thực nếu có bản ghi, ngược lại dùng ước tính
-  const bytesPerRecord = sampleRecord
-    ? measureRecordSizeBytes(sampleRecord)
+  // Đo kích thước trung bình thực tế nếu có bản ghi, ngược lại dùng ước tính
+  const bytesPerRecord = currentCount > 0
+    ? Math.max(1, Math.round(usedBytes / currentCount))
     : RECORD_BYTES_ESTIMATE
 
-  const quotaBytes = LOCAL_STORAGE_QUOTA_BYTES
+  const quotaBytes = quotaOverrideBytes && quotaOverrideBytes > 0
+    ? quotaOverrideBytes
+    : LOCAL_STORAGE_QUOTA_BYTES
   const quotaChars = quotaBytes / 2            // UTF-16
   const maxRecords = Math.floor(quotaChars / (bytesPerRecord / 2))
   const warningAt = Math.floor(maxRecords * CAPACITY_WARNING_RATIO)
-  const currentCount = queue.length
-  const usedBytes = queue.reduce((sum, r) => sum + measureRecordSizeBytes(r), 0)
   const remainingSlots = Math.max(0, maxRecords - currentCount)
   const fillRatio = usedBytes / quotaBytes
 
@@ -322,14 +351,20 @@ export interface CapacityTable {
  * Xuất khẩn cấp hàng đợi ra file JSON hoặc CSV.
  * Dùng khi LocalStorage gần đầy hoặc khi cần sao lưu thủ công.
  */
-export function exportQueueToJson(userId: string): string {
-  const queue = loadQueue(userId)
-  const deadLetter = loadDeadLetter(userId)
-  const capacity = computeCapacityTable(userId)
+export function exportQueueToJson(userId: string, indexedDbRecords?: GateTransaction[]): string {
+  const queue = indexedDbRecords ? indexedDbRecords.map(toEdgeScanPacket) : loadQueue(userId)
+  const localDead = loadDeadLetter(userId)
+  const idbDead = indexedDbRecords
+    ? indexedDbRecords.filter((item) => item.status === 'DEAD_LETTER').map(toEdgeScanPacket)
+    : []
+  const deadSeen = new Set(idbDead.map((item) => item.idempotency_key))
+  const deadLetter = [...idbDead, ...localDead.filter((item) => !deadSeen.has(item.idempotency_key))]
+  const capacity = computeCapacityTable(userId, indexedDbRecords)
   return JSON.stringify(
     {
       exported_at: new Date().toISOString(),
       user_id: userId,
+      storage_backend: indexedDbRecords ? 'IndexedDB' : 'LocalStorage',
       queue_version: QUEUE_VERSION,
       capacity,
       queue,
@@ -340,8 +375,8 @@ export function exportQueueToJson(userId: string): string {
   )
 }
 
-export function exportQueueToCsv(userId: string): string {
-  const queue = loadQueue(userId)
+export function exportQueueToCsv(userId: string, indexedDbRecords?: GateTransaction[]): string {
+  const queue = indexedDbRecords ? indexedDbRecords.map(toEdgeScanPacket) : loadQueue(userId)
   const headers = [
     'idempotency_key', 'scan_event_id', 'barcode', 'quantity', 'type',
     'scan_point', 'client_timestamp', 'server_timestamp', 'status',
@@ -361,8 +396,14 @@ export function exportQueueToCsv(userId: string): string {
 }
 
 /** Tải file download trong browser */
-export function downloadQueueBackup(userId: string, format: 'json' | 'csv' = 'json'): void {
-  const content = format === 'json' ? exportQueueToJson(userId) : exportQueueToCsv(userId)
+export function downloadQueueBackup(
+  userId: string,
+  format: 'json' | 'csv' = 'json',
+  indexedDbRecords?: GateTransaction[],
+): void {
+  const content = format === 'json'
+    ? exportQueueToJson(userId, indexedDbRecords)
+    : exportQueueToCsv(userId, indexedDbRecords)
   const mimeType = format === 'json' ? 'application/json' : 'text/csv'
   const filename = `sv2-queue-backup-${userId.slice(0, 8)}-${Date.now()}.${format}`
   const blob = new Blob([content], { type: `${mimeType};charset=utf-8` })

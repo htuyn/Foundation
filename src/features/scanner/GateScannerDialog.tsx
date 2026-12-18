@@ -26,6 +26,7 @@ import {
   computeCapacityTable,
   downloadQueueBackup,
   loadDeadLetterItems,
+  toEdgeScanPacket,
   CAPACITY_WARNING_RATIO,
   type CapacityTable,
   type EdgeScanPacket,
@@ -92,34 +93,41 @@ export function GateScannerDialog({ type, onClose }: { type: 'Nhập kho' | 'Xu�
     }
   }, [])
 
-  // ── Cập nhật dead-letter từ LocalStorage ──────────────────────────────────
-  const refreshLocalCapacity = useCallback(() => {
+  // ── Cập nhật dung lượng & dead-letter từ IndexedDB + LocalStorage ──────────
+  const refreshLocalCapacity = useCallback((records?: GateTransaction[]) => {
     if (!user) return
     try {
-      const capacity = computeCapacityTable(user.id)
+      const source = records ?? transactions
+      const capacity = computeCapacityTable(user.id, source)
       setLocalCapacity(capacity)
-      const dead = loadDeadLetterItems(user.id)
-      setDeadLetterItems(dead)
+      const idbDead = source.filter((item) => item.status === 'DEAD_LETTER').map(toEdgeScanPacket)
+      const localDead = loadDeadLetterItems(user.id)
+      const seen = new Set(idbDead.map((item) => item.idempotency_key))
+      setDeadLetterItems([...idbDead, ...localDead.filter((item) => !seen.has(item.idempotency_key))])
     } catch {
-      // LocalStorage không khả dụng (private mode, etc.)
+      // Bỏ qua nếu bộ nhớ trình duyệt bị chặn
     }
-  }, [user])
+  }, [user, transactions])
 
   useEffect(() => {
     if (!user) return
     let active = true
     const refresh = () => {
-      void listGateTransactions(user.id).then((items) => { if (active) setTransactions(items) }).catch((loadError) => {
+      void listGateTransactions(user.id).then((items) => {
+        if (!active) return
+        setTransactions(items)
+        refreshLocalCapacity(items)
+      }).catch((loadError) => {
         if (active) setError(loadError instanceof Error ? loadError.message : 'Không đọc được hàng đợi scanner.')
       })
       void getGateQueueStorageStatus().then((status) => { if (active) setStorageStatus(status) })
-      if (active) refreshLocalCapacity()
     }
     refresh()
     const unsubscribe = subscribeGateTransactions(user.id, refresh)
     const stopSync    = startGateTransactionSync(user.id)
     return () => { active = false; unsubscribe(); stopSync() }
-  }, [user, refreshLocalCapacity])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user])
 
   // ── Xử lý quét ─────────────────────────────────────────────────────────────
   const handleScan = useCallback(async (
@@ -176,7 +184,7 @@ export function GateScannerDialog({ type, onClose }: { type: 'Nhập kho' | 'Xu�
         return
       }
       setLastScan(`${product.name} · ${barcode} · ${quantity} ${product.unit}`)
-      refreshLocalCapacity()
+      void listGateTransactions(user.id).then((items) => refreshLocalCapacity(items)).catch(() => undefined)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Không thể lưu giao dịch scanner.')
     } finally {
@@ -238,7 +246,7 @@ export function GateScannerDialog({ type, onClose }: { type: 'Nhập kho' | 'Xu�
             <button
               type="button"
               className="button button-secondary"
-              onClick={() => { if (user) downloadQueueBackup(user.id, 'json') }}
+              onClick={() => { if (user) downloadQueueBackup(user.id, 'json', transactions) }}
             >
               <Download size={14} /> Xuất khẩn cấp (.json)
             </button>
@@ -301,7 +309,8 @@ export function GateScannerDialog({ type, onClose }: { type: 'Nhập kho' | 'Xu�
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
               maxLength={13}
-              pattern="[\\d]{13}"
+              pattern="[0-9]{13}"
+              title="Mã EAN-13 gồm đúng 13 chữ số"
               placeholder="0000000000000"
               disabled={!warehouseApiEnabled}
             />
@@ -366,7 +375,7 @@ export function GateScannerDialog({ type, onClose }: { type: 'Nhập kho' | 'Xu�
                   <button
                     type="button"
                     className="button button-secondary"
-                    onClick={() => downloadQueueBackup(user.id, 'json')}
+                    onClick={() => downloadQueueBackup(user.id, 'json', transactions)}
                     title="Xuất hàng đợi ra file JSON"
                   >
                     <Download size={14} /> .json
@@ -374,7 +383,7 @@ export function GateScannerDialog({ type, onClose }: { type: 'Nhập kho' | 'Xu�
                   <button
                     type="button"
                     className="button button-secondary"
-                    onClick={() => downloadQueueBackup(user.id, 'csv')}
+                    onClick={() => downloadQueueBackup(user.id, 'csv', transactions)}
                     title="Xuất hàng đợi ra file CSV"
                   >
                     <Download size={14} /> .csv
@@ -386,22 +395,58 @@ export function GateScannerDialog({ type, onClose }: { type: 'Nhập kho' | 'Xu�
 
           {/* ── Bảng dung lượng ── */}
           {showCapacityPanel && localCapacity && (
-            <div className="scanner-session-metrics" style={{ background: '#f8fafc', borderRadius: 8, padding: 12, margin: '8px 0', fontSize: '0.85em' }}>
-              <strong>Bảng dung lượng LocalStorage (CV02)</strong>
-              <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 6 }}>
+            <div style={{ background: '#f8fafc', border: '1px solid var(--border)', borderRadius: 8, padding: 14, margin: '10px 0', fontSize: '0.88em' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                <strong>Bảng dung lượng hàng đợi (IndexedDB · đối chiếu chuẩn 5 MB CV02)</strong>
+                <span style={{ color: '#64748b', fontSize: '0.9em' }}>
+                  {storageStatus?.quota
+                    ? `Quota IndexedDB trình duyệt: ${(storageStatus.quota / 1024 / 1024 / 1024).toFixed(1)} GB (đã dùng ${(storageStatus.usage / 1024 / 1024).toFixed(2)} MB)`
+                    : 'Đang dùng dữ liệu thật từ IndexedDB'}
+                </span>
+              </div>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <tbody>
-                  <tr><td>Quota ước tính</td><td>{(localCapacity.quotaBytes / 1024 / 1024).toFixed(1)} MB (~5 MB/origin, UTF-16)</td></tr>
-                  <tr><td>Bytes/bản ghi (thực đo)</td><td>{localCapacity.bytesPerRecord} bytes UTF-16</td></tr>
-                  <tr><td>Lượt quét tối đa offline</td><td><strong>{localCapacity.maxRecordsEstimate.toLocaleString('vi-VN')}</strong> lượt</td></tr>
-                  <tr><td>Ngưỡng cảnh báo 80%</td><td>{localCapacity.warningThreshold.toLocaleString('vi-VN')} lượt</td></tr>
-                  <tr><td>Hiện tại trong hàng đợi</td><td>{localCapacity.currentCount} bản ghi</td></tr>
-                  <tr><td>Đã dùng</td><td>{(localCapacity.usedBytes / 1024).toFixed(1)} KB ({(localCapacity.fillRatio * 100).toFixed(1)}%)</td></tr>
-                  <tr><td>Còn lại</td><td>{localCapacity.remainingSlots.toLocaleString('vi-VN')} lượt</td></tr>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <td style={{ padding: '6px 8px 6px 0', color: '#475569' }}>Nguồn dữ liệu đang đo</td>
+                    <td style={{ padding: '6px 0', textAlign: 'right', fontWeight: 600 }}>IndexedDB (<code>foundation-gate-transactions</code>)</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <td style={{ padding: '6px 8px 6px 0', color: '#475569' }}>Mốc chuẩn đối chiếu (CV02)</td>
+                    <td style={{ padding: '6px 0', textAlign: 'right' }}>{(localCapacity.quotaBytes / 1024 / 1024).toFixed(1)} MB (~5 MB/origin, UTF-16)</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <td style={{ padding: '6px 8px 6px 0', color: '#475569' }}>Bytes/bản ghi (thực đo)</td>
+                    <td style={{ padding: '6px 0', textAlign: 'right' }}>{localCapacity.bytesPerRecord.toLocaleString('vi-VN')} bytes UTF-16</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <td style={{ padding: '6px 8px 6px 0', color: '#475569' }}>Lượt quét tối đa (mốc 5 MB)</td>
+                    <td style={{ padding: '6px 0', textAlign: 'right', fontWeight: 600 }}>{localCapacity.maxRecordsEstimate.toLocaleString('vi-VN')} lượt</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <td style={{ padding: '6px 8px 6px 0', color: '#475569' }}>Ngưỡng cảnh báo 80%</td>
+                    <td style={{ padding: '6px 0', textAlign: 'right' }}>{localCapacity.warningThreshold.toLocaleString('vi-VN')} lượt</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <td style={{ padding: '6px 8px 6px 0', color: '#475569' }}>Hiện tại trong hàng đợi (IndexedDB)</td>
+                    <td style={{ padding: '6px 0', textAlign: 'right', fontWeight: 600 }}>
+                      {localCapacity.currentCount.toLocaleString('vi-VN')} bản ghi
+                      {pendingCount > 0 ? ` (${pendingCount} chờ gửi)` : ''}
+                    </td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <td style={{ padding: '6px 8px 6px 0', color: '#475569' }}>Đã dùng (dữ liệu JSON hàng đợi)</td>
+                    <td style={{ padding: '6px 0', textAlign: 'right' }}>
+                      {(localCapacity.usedBytes / 1024).toFixed(2)} KB ({(localCapacity.fillRatio * 100).toFixed(2)}%)
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style={{ padding: '6px 8px 6px 0', color: '#475569' }}>Còn lại (theo mốc 5 MB)</td>
+                    <td style={{ padding: '6px 0', textAlign: 'right' }}>{localCapacity.remainingSlots.toLocaleString('vi-VN')} lượt</td>
+                  </tr>
                 </tbody>
               </table>
-              <p style={{ marginTop: 8, color: '#64748b', fontSize: '0.9em' }}>
-                * Thực tế có thể ít hơn 50% do UTF-16 (mỗi ký tự = 2 bytes) và overhead key localStorage.
-                IndexedDB là hướng nâng cấp cho hàng đợi lớn hơn (xem P04/P05).
+              <p style={{ margin: '8px 0 0', color: '#64748b', fontSize: '0.9em', lineHeight: 1.45 }}>
+                * Đo trực tiếp kích thước UTF-16 (<code>JSON.stringify × 2</code>) của các bản ghi thực tế đang lưu trong IndexedDB và đối chiếu theo hạn mức tham chiếu 5 MB của LocalStorage.
               </p>
             </div>
           )}

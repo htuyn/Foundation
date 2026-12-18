@@ -193,7 +193,7 @@ test('CV03 KT1: gate scanner dialog has camera and manual EAN-13 input for real 
   // Camera button (KT1 – quét thật bằng Camera)
   assert.match(gateScannerSource, /Mở camera \(KT1\)/)
   // Manual EAN-13 input với pattern
-  assert.match(gateScannerSource, /pattern="\[\\\\d\]\{13\}"/)
+  assert.match(gateScannerSource, /pattern="\[0-9\]\{13\}"/)
   assert.match(gateScannerSource, /Nhập EAN-13 thủ công/)
   // client_timestamp ghi nhận tại scan event
   assert.match(gateScannerSource, /clientTimestamp: scannedAt/)
