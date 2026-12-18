@@ -10,10 +10,8 @@ import urllib.error
 import argparse
 from datetime import datetime
 
-BASE_URL     = "http://localhost:8000"
-WAREHOUSE_ID = "190d4565-f9dd-48fe-b209-0601c5ca1cdd"
-PRODUCT_ID   = "0735e201-07a2-5060-a4e8-280b880371c8"
-QUANTITY     = 5
+BASE_URL = "http://localhost:8000"
+QUANTITY = 5
 
 
 # ─── helpers ────────────────────────────────────────────────────────────────
@@ -54,7 +52,16 @@ def main():
         token = data["accessToken"]
         print(f"✅ Login OK | {ts()}")
 
-    # ── Lấy supplier ───────────────────────────────────────────────────────
+    # ── Lấy kho, nhà cung cấp và sản phẩm từ DB hiện tại ──────────────────
+    print("\n🏭 Lấy danh sách kho hàng...")
+    status, wh_data = api("GET", "/api/v1/warehouses", token=token)
+    if status != 200 or not wh_data:
+        print(f"❌ Không lấy được danh sách kho ({status}): {wh_data}")
+        sys.exit(1)
+    active_wh = next((w for w in wh_data if w.get("status") == "Đang hoạt động"), wh_data[0])
+    warehouse_id = active_wh["id"]
+    print(f"✅ Kho: {active_wh.get('name', warehouse_id)} | ID: {warehouse_id}")
+
     supplier_id = args.supplier
     if not supplier_id:
         print("\n📦 Lấy danh sách nhà cung cấp...")
@@ -62,8 +69,9 @@ def main():
         if status != 200 or not data:
             print(f"❌ Không lấy được nhà cung cấp ({status})")
             sys.exit(1)
-        supplier_id = data[0]["id"]
-        print(f"✅ Nhà cung cấp: {data[0].get('name', data[0].get('id'))} | ID: {supplier_id}")
+        active_sup = next((s for s in data if s.get("active", True)), data[0])
+        supplier_id = active_sup["id"]
+        print(f"✅ Nhà cung cấp: {active_sup.get('name', supplier_id)} | ID: {supplier_id}")
 
     def read_stock(tok, wh_id, prod_id):
         """Đọc tồn kho – match đúng productId vì API không filter được."""
@@ -74,20 +82,30 @@ def main():
                 return item.get("quantity")
         return None
 
+    _, inv_list = api("GET", f"/api/v1/inventory?warehouseId={warehouse_id}", token=token)
+    if isinstance(inv_list, list) and inv_list:
+        product_id = inv_list[0]["productId"]
+    else:
+        status, prod_data = api("GET", "/api/v1/products?pageSize=1", token=token)
+        if status != 200 or not prod_data:
+            print(f"❌ Không lấy được sản phẩm ({status}): {prod_data}")
+            sys.exit(1)
+        product_id = prod_data[0]["id"]
+
     # ── Bước 1: Lấy tồn kho TRƯỚC ─────────────────────────────────────────
     print("\n📊 Lấy tồn kho TRƯỚC khi tạo phiếu...")
-    qty_before = read_stock(token, WAREHOUSE_ID, PRODUCT_ID)
-    print(f"   Tồn kho TRƯỚC: {qty_before if qty_before is not None else '(không tìm thấy sản phẩm trong kho)'}")
+    qty_before = read_stock(token, warehouse_id, product_id)
+    print(f"   Tồn kho TRƯỚC: {qty_before if qty_before is not None else '(chưa có tồn kho ban đầu – 0)'}")
 
     # ── Bước 2: Tạo phiếu nhập (POST /documents) ──────────────────────────
     print("\n📋 KT1 – Bước 1/3: Tạo phiếu nhập kho...")
     status, doc = api("POST", "/api/v1/documents", token=token, body={
         "type":        "Nhập kho",
-        "warehouseId": WAREHOUSE_ID,
+        "warehouseId": warehouse_id,
         "supplierId":  supplier_id,
         "partner":     "Nhà cung cấp Test KT1",
         "lines": [
-            {"productId": PRODUCT_ID, "quantity": QUANTITY, "unitCost": 373822}
+            {"productId": product_id, "quantity": QUANTITY, "unitCost": 373822}
         ]
     })
 
@@ -113,7 +131,7 @@ def main():
 
     # ── Bước 4: Kiểm tra tồn kho SAU ──────────────────────────────────────
     print(f"\n📊 KT1 – Bước 3/3: Kiểm tra tồn kho SAU khi xác nhận...")
-    qty_after = read_stock(token, WAREHOUSE_ID, PRODUCT_ID)
+    qty_after = read_stock(token, warehouse_id, product_id)
     print(f"   Tồn kho SAU : {qty_after if qty_after is not None else '(không tìm thấy)'}")
 
     # ── Tổng kết ───────────────────────────────────────────────────────────

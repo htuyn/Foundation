@@ -19,10 +19,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime
 
-BASE_URL     = "http://localhost:8000"
-WAREHOUSE_ID = "190d4565-f9dd-48fe-b209-0601c5ca1cdd"
-PRODUCT_ID   = "0735e201-07a2-5060-a4e8-280b880371c8"
-SUPPLIER_ID  = "89fb1d6e-4bf7-5b0e-a1e3-b8614d507c56"
+BASE_URL = "http://localhost:8000"
 
 # ─────────────────────────── helpers ─────────────────────────── #
 
@@ -37,26 +34,47 @@ def login():
     with urllib.request.urlopen(req) as resp:
         return json.loads(resp.read())["accessToken"]
 
-def get_inventory(token, product_id):
+def get_json(token, path):
     req = urllib.request.Request(
-        f"{BASE_URL}/api/v1/inventory",
+        f"{BASE_URL}{path}",
         headers={"Authorization": f"Bearer {token}"}
     )
     with urllib.request.urlopen(req) as resp:
-        items = json.loads(resp.read())
+        return json.loads(resp.read())
+
+def resolve_targets(token):
+    warehouses = get_json(token, "/api/v1/warehouses")
+    active_wh = next((w for w in warehouses if w.get("status") == "Đang hoạt động"), warehouses[0])
+    warehouse_id = active_wh["id"]
+
+    suppliers = get_json(token, "/api/v1/suppliers")
+    active_sup = next((s for s in suppliers if s.get("active", True)), suppliers[0])
+    supplier_id = active_sup["id"]
+
+    inv_items = get_json(token, f"/api/v1/inventory?warehouseId={warehouse_id}")
+    if isinstance(inv_items, list) and inv_items:
+        product_id = inv_items[0]["productId"]
+    else:
+        products = get_json(token, "/api/v1/products?pageSize=1")
+        product_id = products[0]["id"]
+
+    return warehouse_id, product_id, supplier_id
+
+def get_inventory(token, warehouse_id, product_id):
+    items = get_json(token, f"/api/v1/inventory?warehouseId={warehouse_id}")
     for item in items:
         if item.get("productId") == product_id:
             return item.get("quantity", 0)
     return "N/A"
 
-def create_document(token, idempotency_key):
+def create_document(token, idempotency_key, warehouse_id, product_id, supplier_id):
     payload = {
         "type": "Nhập kho",
-        "warehouseId": WAREHOUSE_ID,
-        "supplierId": SUPPLIER_ID,
+        "warehouseId": warehouse_id,
+        "supplierId": supplier_id,
         "partner": "Nhà cung cấp Test KT2",
         "lines": [
-            {"productId": PRODUCT_ID, "quantity": 3, "unitCost": 373822}
+            {"productId": product_id, "quantity": 3, "unitCost": 373822}
         ]
     }
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -114,7 +132,7 @@ def evaluate(label, status1, status2, stock_before, stock_after):
 
 # ─────────────────── Kịch bản A: Tuần tự ─────────────────────── #
 
-def run_sequential(token):
+def run_sequential(token, warehouse_id, product_id, supplier_id):
     print("\n" + "═"*52)
     print("📌 KỊCH BẢN A – GỬI TUẦN TỰ (lần 1 xong → lần 2)")
     print("═"*52)
@@ -122,18 +140,18 @@ def run_sequential(token):
     idem_key = str(uuid.uuid4())
     print(f"🔑 Idempotency-Key: {idem_key}\n")
 
-    stock_before = get_inventory(token, PRODUCT_ID)
+    stock_before = get_inventory(token, warehouse_id, product_id)
     print(f"📊 Tồn kho TRƯỚC: {stock_before}")
 
     print("\n📤 Gửi lần 1 (tạo phiếu mới)...")
-    status1, result1, ts1 = create_document(token, idem_key)
+    status1, result1, ts1 = create_document(token, idem_key, warehouse_id, product_id, supplier_id)
     print_result("Lần 1", status1, result1, ts1)
 
     print("\n📤 Gửi lần 2 (cùng key – phải bị chặn)...")
-    status2, result2, ts2 = create_document(token, idem_key)
+    status2, result2, ts2 = create_document(token, idem_key, warehouse_id, product_id, supplier_id)
     print_result("Lần 2", status2, result2, ts2)
 
-    stock_after = get_inventory(token, PRODUCT_ID)
+    stock_after = get_inventory(token, warehouse_id, product_id)
     print(f"\n📊 Tồn kho SAU: {stock_after}")
 
     evaluate("Tuần tự", status1, status2, stock_before, stock_after)
@@ -141,7 +159,7 @@ def run_sequential(token):
 
 # ─────────────────── Kịch bản B: Đồng thời ───────────────────── #
 
-def run_concurrent(token):
+def run_concurrent(token, warehouse_id, product_id, supplier_id):
     print("\n" + "═"*52)
     print("⚡ KỊCH BẢN B – GỬI ĐỒNG THỜI (race condition test)")
     print("   2 request bắn cùng lúc với CÙNG idempotency_key")
@@ -151,7 +169,7 @@ def run_concurrent(token):
     print(f"🔑 Idempotency-Key: {idem_key}")
     print("   (cả 2 thread dùng chung key này)\n")
 
-    stock_before = get_inventory(token, PRODUCT_ID)
+    stock_before = get_inventory(token, warehouse_id, product_id)
     print(f"📊 Tồn kho TRƯỚC: {stock_before}")
 
     # Kết quả thread được lưu vào dict dùng chung
@@ -160,7 +178,7 @@ def run_concurrent(token):
 
     def worker(name):
         barrier.wait()   # 2 thread sync tại đây → cùng release → race condition
-        status, result, ts = create_document(token, idem_key)
+        status, result, ts = create_document(token, idem_key, warehouse_id, product_id, supplier_id)
         results[name] = (status, result, ts)
 
     t1 = threading.Thread(target=worker, args=("Thread-1",))
@@ -180,7 +198,7 @@ def run_concurrent(token):
 
     # Phân tích kết quả đồng thời
     statuses = {status1, status2}
-    stock_after = get_inventory(token, PRODUCT_ID)
+    stock_after = get_inventory(token, warehouse_id, product_id)
     print(f"\n📊 Tồn kho SAU: {stock_after}")
 
     print(f"\n{'─'*52}")
@@ -223,11 +241,13 @@ def main():
         return
     print("✅ Login OK\n")
 
+    warehouse_id, product_id, supplier_id = resolve_targets(token)
+
     if run_seq:
-        run_sequential(token)
+        run_sequential(token, warehouse_id, product_id, supplier_id)
 
     if run_con:
-        run_concurrent(token)
+        run_concurrent(token, warehouse_id, product_id, supplier_id)
 
     print("\n" + "═"*52)
     print("🏁 Hoàn thành KT2")

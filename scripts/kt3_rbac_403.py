@@ -8,10 +8,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime
 
-BASE_URL     = "http://localhost:8000"
-WAREHOUSE_ID = "190d4565-f9dd-48fe-b209-0601c5ca1cdd"
-PRODUCT_ID   = "0735e201-07a2-5060-a4e8-280b880371c8"
-SUPPLIER_ID  = "89fb1d6e-4bf7-5b0e-a1e3-b8614d507c56"
+BASE_URL = "http://localhost:8000"
 
 def login(email, password):
     payload = json.dumps({"email": email, "password": password}).encode("utf-8")
@@ -25,14 +22,40 @@ def login(email, password):
         data = json.loads(resp.read())
     return data["accessToken"], data["user"]["role"]
 
-def try_create_document(token):
+def get_json(token, path):
+    req = urllib.request.Request(
+        f"{BASE_URL}{path}",
+        headers={"Authorization": f"Bearer {token}"}
+    )
+    with urllib.request.urlopen(req) as resp:
+        return json.loads(resp.read())
+
+def resolve_targets(token):
+    warehouses = get_json(token, "/api/v1/warehouses")
+    active_wh = next((w for w in warehouses if w.get("status") == "Đang hoạt động"), warehouses[0])
+    warehouse_id = active_wh["id"]
+
+    suppliers = get_json(token, "/api/v1/suppliers")
+    active_sup = next((s for s in suppliers if s.get("active", True)), suppliers[0])
+    supplier_id = active_sup["id"]
+
+    inv_items = get_json(token, f"/api/v1/inventory?warehouseId={warehouse_id}")
+    if isinstance(inv_items, list) and inv_items:
+        product_id = inv_items[0]["productId"]
+    else:
+        products = get_json(token, "/api/v1/products?pageSize=1")
+        product_id = products[0]["id"]
+
+    return warehouse_id, product_id, supplier_id
+
+def try_create_document(token, warehouse_id, product_id, supplier_id):
     payload = {
         "type": "Nhập kho",
-        "warehouseId": WAREHOUSE_ID,
-        "supplierId": SUPPLIER_ID,
+        "warehouseId": warehouse_id,
+        "supplierId": supplier_id,
         "partner": "Test KT3 viewer",
         "lines": [
-            {"productId": PRODUCT_ID, "quantity": 1, "unitCost": 373822}
+            {"productId": product_id, "quantity": 1, "unitCost": 373822}
         ]
     }
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -62,8 +85,10 @@ def main():
     viewer_token, viewer_role = login("viewer@anphat.com", "Viewer123!")
     print(f"✅ Login OK | Vai trò: {viewer_role}")
 
+    warehouse_id, product_id, supplier_id = resolve_targets(viewer_token)
+
     print("\n📤 Thử tạo phiếu nhập bằng tài khoản Chỉ xem...")
-    status, result = try_create_document(viewer_token)
+    status, result = try_create_document(viewer_token, warehouse_id, product_id, supplier_id)
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"   HTTP {status} | {ts}")
     print(f"   Response: {json.dumps(result, ensure_ascii=False, indent=2)}")
@@ -83,7 +108,7 @@ def main():
     print(f"✅ Login OK | Vai trò: {admin_role}")
 
     print("\n📤 Thử tạo phiếu nhập bằng tài khoản Admin (phải thành công)...")
-    status_admin, result_admin = try_create_document(admin_token)
+    status_admin, result_admin = try_create_document(admin_token, warehouse_id, product_id, supplier_id)
     print(f"   HTTP {status_admin} | {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
 
     print("\n--- Kết quả KT3b ---")

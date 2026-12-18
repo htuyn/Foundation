@@ -13,6 +13,7 @@ import json
 import sys
 import urllib.request
 import urllib.error
+import urllib.parse
 from datetime import datetime
 
 BASE_URL       = "http://localhost:8000"
@@ -56,7 +57,6 @@ def fetch_audit_logs(token: str, filter_kw: str | None = None) -> list[dict]:
     """Lấy danh sách audit log từ API (tối đa 200 bản ghi mới nhất)."""
     url = f"{BASE_URL}/api/v1/audit-logs?pageSize=200"
     if filter_kw:
-        import urllib.parse
         url += f"&q={urllib.parse.quote(filter_kw)}"
     req = urllib.request.Request(
         url,

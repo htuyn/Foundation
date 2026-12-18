@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import ApiError
 from app.core.auth import decode_access_token
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
 from app.models import AuditLog, AuthSession, User
 
 # ---------------------------------------------------------------------------
@@ -120,23 +120,24 @@ def _write_deny_log(
       - message     : mô tả ngắn gọn lý do từ chối
       - details     : JSON chứa role, reason để tra cứu sau
     """
-    db.add(
-        AuditLog(
-            id=uuid4(),
-            message=f"[RBAC DENY {status_code}] {actor_name} | {method} {path} | {reason}",
-            actor_name=actor_name,
-            action=f"{method} {path}",
-            outcome="rejected",
-            status_code=status_code,
-            details={
-                "role": role,
-                "reason": reason,
-                "method": method,
-                "path": path,
-            },
+    with SessionLocal() as log_db:
+        log_db.add(
+            AuditLog(
+                id=uuid4(),
+                message=f"[RBAC DENY {status_code}] {actor_name} | {method} {path} | {reason}",
+                actor_name=actor_name,
+                action=f"{method} {path}",
+                outcome="rejected",
+                status_code=status_code,
+                details={
+                    "role": role,
+                    "reason": reason,
+                    "method": method,
+                    "path": path,
+                },
+            )
         )
-    )
-    db.flush()
+        log_db.commit()
 
 
 # ---------------------------------------------------------------------------

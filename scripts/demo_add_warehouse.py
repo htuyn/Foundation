@@ -9,7 +9,7 @@ import requests
 BASE_URL = "http://localhost:8000/api/v1"
 
 ADMIN_EMAIL = "admin@anphat.com"
-ADMIN_PASSWORD = "Demo@1234"   # Thay nếu bạn đặt mật khẩu khác khi chạy create_admin
+ADMIN_PASSWORD = "Admin123!"   # Thay nếu bạn đặt mật khẩu khác khi chạy create_admin
 
 
 def login() -> dict:
